@@ -1,0 +1,5 @@
+# Ignore local VS Code workspace file
+F072_last.code-workspace
+
+# Ignore local VS Code settings folder
+.vscode/
