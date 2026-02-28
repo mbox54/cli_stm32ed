@@ -165,16 +165,28 @@ void Usart1_Send(char* text, int length)
 	if (text == NULL || length <= 0)
 		return;
 
-	/* Start non-blocking transmit using DMA if available, otherwise IT */
-	if (HAL_UART_Transmit_DMA(&huart1, (uint8_t*)text, (uint16_t)length) != HAL_OK)
+	/* Start blocking transmit */
+	if (HAL_UART_Transmit(&huart1, (uint8_t*)text, (uint16_t)length, 5000) != HAL_OK)
 	{
-		/* Fallback to interrupt-based transmit */
-		if (HAL_UART_Transmit_IT(&huart1, (uint8_t*)text, (uint16_t)length) != HAL_OK)
-		{
-			/* transmission start failed */
-			Error_Handler();
-		}
+		/* transmission start failed */
+		Error_Handler();
 	}
+	else
+	{
+		Usart1_TxCompleteUser();
+	}
+
+
+//	/* Start non-blocking transmit using DMA if available, otherwise IT */
+//	if (HAL_UART_Transmit_DMA(&huart1, (uint8_t*)text, (uint16_t)length) != HAL_OK)
+//	{
+//		/* Fallback to interrupt-based transmit */
+//		if (HAL_UART_Transmit_IT(&huart1, (uint8_t*)text, (uint16_t)length) != HAL_OK)
+//		{
+//			/* transmission start failed */
+//			Error_Handler();
+//		}
+//	}
 }
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
@@ -183,14 +195,13 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 	/// \note 1 symbol by receive mode
 	if (Usart1_ProceedSymbolUser)
 	{
+		/* pass received symbol to upper layer for processing */
 		Usart1_ProceedSymbolUser(rxSymbol);
 	}
 
-	/* restart reception for next byte */
-	Usart1_RxStart();
 
 	/* user signaling (LED toggle) left as optional hook if needed */
-	// SetL4orange_Toggle();
+	SetL4orange_Toggle();
 }
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)

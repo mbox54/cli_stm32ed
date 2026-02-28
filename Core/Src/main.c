@@ -103,6 +103,7 @@ int main(void)
 
   /* instantaniate cli: Bind to USART1 peripheral */
   CliUsart1_Init();
+  CliUsart1_printf("CLI USART1 initialized. Type 'help' for commands.\r\n");
 
   /* USER CODE END 2 */
 
@@ -113,6 +114,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+
+	  // !debug test: Toggle L5 green LED every second
+	  // and print tick message to CLI USART1
+//	  HAL_Delay(1000);
+//	  CliUsart1_printf("Tick...\r\n");
+//	  SetL5green_Toggle();
 
 	  /* Process CLI USART instance */
 	  CliUsart1_Process();

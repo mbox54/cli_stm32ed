@@ -15,6 +15,7 @@
 // lib functions
 #include "stdint.h"
 #include "string.h"
+#include <stddef.h>
 
 
 ////////////////////////////////////////////////////////////
@@ -23,9 +24,9 @@
 typedef struct
 {
     uint8_t *strbuf;
-    int str_max;
-    int str_index;
-    int acquired_pos;
+    size_t str_max;
+    size_t str_index;
+    size_t acquired_pos;
 } fstr_inst_t;
 
 
@@ -33,14 +34,14 @@ typedef struct
 // Function prototypes
 ////////////////////////////////////////////////////////////
 /* api */
-int FifoStr_init(fstr_inst_t *inst, uint8_t* buffer, int buf_size);
+int FifoStr_init(fstr_inst_t *inst, uint8_t* buffer, size_t buf_size);
 int FifoStr_reset(fstr_inst_t *inst);
 
-int FifoStr_emplace(fstr_inst_t *inst, uint8_t *data, int length);
-int FifoStr_acquireAll(fstr_inst_t *inst, uint8_t **data, int* length);
+int FifoStr_emplace(fstr_inst_t *inst, uint8_t *data, size_t length);
+int FifoStr_acquireAll(fstr_inst_t *inst, uint8_t **data, size_t* length);
 int FifoStr_removeAcquired(fstr_inst_t *inst);
 
-int FifoStr_isFull(fstr_inst_t* inst, int space_needed);
+int FifoStr_isFull(fstr_inst_t* inst, size_t space_needed);
 int FifoStr_isEmpty(fstr_inst_t *inst);
 
 

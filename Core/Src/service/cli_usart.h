@@ -58,6 +58,7 @@ extern "C" {
 #include <stdio.h>
 #include <stdint.h>
 #include "fifo_string.h"
+#include <stdarg.h>
 
 /* Defines -------------------------------------------------------------------*/
 #define CLI_HISTORY_LINES    8       /* number of stored history entries */
@@ -86,6 +87,13 @@ typedef struct {
   int sendCompleteFlag;
   int rxIndex;
   int cmdFlag;
+  int endOfLineFlag;
+  /* last displayed line length (bytes) — used to clear trailing chars when
+     rendering shorter history entries on terminals without ANSI ESC[K support */
+  int last_display_len;
+  /* if non-zero, terminal supports ANSI CSI sequences like ESC[K; if zero,
+     the code will clear tail by sending spaces */
+  int terminal_ansi_support;
 } cli_usart_data_t;
 
 /* History-related data */
@@ -150,6 +158,10 @@ int CliUsart_init(cli_usart_t* cliInst);
 void CliUsart_sendComplete(cli_usart_t* cliInst);
 void CliUsart_proceedSymbol(cli_usart_t* cliInst, char symbol);
 void CliUsart_printf(cli_usart_t* cliInst, const char *__restrict format_str, ...);
+/* vprintf variant accepts a va_list and is provided so callers that
+   receive variadic args (like instance wrappers) can forward them
+   correctly without losing the parameters. */
+void CliUsart_vprintf(cli_usart_t* cliInst, const char *__restrict format_str, va_list args);
 void CliUsart_printFile(cli_usart_t* cliInst, const char* text);
 
 

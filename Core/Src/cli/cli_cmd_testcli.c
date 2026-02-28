@@ -12,6 +12,7 @@
 ////////////////////////////////////////////////////////////
 #include "cli_cmd_testcli.h"
 #include "cli_usart_inst.h"
+#include "cli_utils.h"
 
 ////////////////////////////////////////////////////////////
 /// \section define
@@ -40,7 +41,6 @@ static cli_usart_cmd_t const m_cmd_list[] =
 
 };
 
-
 // ---------------------------------------------------------
 // command list api
 // ---------------------------------------------------------
@@ -54,77 +54,35 @@ int CliCmdTest_GetCount()
 	return (int)(sizeof(m_cmd_list) / sizeof(cli_usart_cmd_t));
 }
 
-
 // ---------------------------------------------------------
 // command list implementation
 // ---------------------------------------------------------
-#define LINE_WIDTH 			60
-static void printLine()
-{
-	for (int i = 0; i < LINE_WIDTH; i++)
-		cli_printf("-");
+#define LINE_WIDTH 60
 
-	cli_printf("\n\r");
-}
 
 // ---------------------------------------------------------
 // command list implementation
-// ---------------------------------------------------------
 void cli_funHelp()
 {
 	// print header
-	printLine();
-	cli_printf("*** List of commands: ***\n\r");
-	printLine();
+	CliUtils_printLine(cli_printf, LINE_WIDTH);
+	cli_printf("*** List of commands: ***\r\n");
+	CliUtils_printLine(cli_printf, LINE_WIDTH);
 
-	cli_printf(" # NN\t| %-26s | # Brief\n\r", "# Name");
-	cli_printf("\n\r");
+	cli_printf(" # NN\t| %-26s | # Brief\r\n", "# Name");
+	cli_printf("\r\n");
 
 	// print every command brief
 	for (int index = 0; index < CliCmdTest_GetCount(); index++)
 	{
-		cli_printf(" %2d\t| %-26s | %s\n\r", index + 1, m_cmd_list[index].name, "no info");
+		cli_printf(" %2d\t| %-26s | %s\r\n", index + 1, m_cmd_list[index].name, "no info");
 	}
 
 	// print footer
-	printLine();
+	CliUtils_printLine(cli_printf, LINE_WIDTH);
 }
 
-/**
- * @return 0: has no params; 1: has param index as string
- */
-char* checkParamStr(const char* str_in)
-{
-	char* str_start = strchr(str_in, ' ');
-	if (str_start == 0)
-	{
-		return 0;
-	}
-
-	int str_length = str_start - str_in;
-	/// \note check that content at least delimeter + 1 symbol
-	if (str_length < 2)
-	{
-		return 0;
-	}
-
-	return str_start + 1;
-}
-
-int checkCommand(const char* str_in)
-{
-	const char* str_param = strchr(str_in, '=');
-
-	if (str_param == 0)
-	{
-		return 1;
-	}
-	else
-	{
-		return 0;
-	}
-}
-
+// utility functions moved to cli_utils.c
 //
 //
 //void cli_funNetwork()

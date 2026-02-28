@@ -14,15 +14,21 @@
 ////////////////////////////////////////////////////////////
 /// \section define
 ////////////////////////////////////////////////////////////
-#define USART1_BUFFER_SIZE 		256
+#define USART1_BUFFER_SIZE 		(256 * 5)
 
 
 ////////////////////////////////////////////////////////////
 /// \section member properties
 ////////////////////////////////////////////////////////////
+/* main CLI USART1 instance */
 static cli_usart_t usart1_cli = {0};
-static char usart1_buffer[USART1_BUFFER_SIZE];
 
+/* buffers for CLI USART1 instance */
+/* in application, used separated buffers for complex async structure. */
+static char usart1_tx_buf[USART1_BUFFER_SIZE];
+static char usart1_rx_buf[USART1_BUFFER_SIZE];
+
+/* FIFO instance for USART1 TX */
 static fstr_inst_t usart1_fstr;
 static char usart1_fstr_buf[USART1_BUFFER_SIZE];
 
@@ -32,6 +38,7 @@ static char usart1_fstr_buf[USART1_BUFFER_SIZE];
 static void MyCliUsart1_SendComplete(void)
 {
     FifoStr_removeAcquired(usart1_cli.data.txFifo);
+    usart1_cli.data.sendCompleteFlag = 1;
 }
 
 static void MyCliUsart1_ProceedSymbol(char symbol)
@@ -48,13 +55,13 @@ void CliUsart1_Init(void)
     CliUsart_init(&usart1_cli);
 
     /* init tx fifo */
-    FifoStr_init(&usart1_fstr, usart1_fstr_buf, USART1_BUFFER_SIZE);
+    FifoStr_init(&usart1_fstr, (uint8_t* )usart1_fstr_buf, (size_t)USART1_BUFFER_SIZE);
     usart1_cli.data.txFifo = &usart1_fstr;
 
     /* bind buffers */
-    usart1_cli.data.rxBuffer = usart1_buffer;
+    usart1_cli.data.rxBuffer = usart1_rx_buf;
     usart1_cli.data.rxBufferSize = USART1_BUFFER_SIZE;
-    usart1_cli.data.txBuffer = usart1_buffer;
+    usart1_cli.data.txBuffer = usart1_tx_buf;
     usart1_cli.data.txBufferSize = USART1_BUFFER_SIZE;
 
     /* register peripheral callbacks and functions */
@@ -63,13 +70,13 @@ void CliUsart1_Init(void)
     usart1_cli.periph.Send = Usart1_Send;
     usart1_cli.periph.SendComplete = MyCliUsart1_SendComplete;
 
-    /* register with HAL/driver */
-    SetUsart1ReceiveCallbackFunction(MyCliUsart1_ProceedSymbol);
-    SetUsart1TxCompleteCallbackFunction(MyCliUsart1_SendComplete);
-
 	/* register command list */
 	usart1_cli.cmds = CliCmdTest_Get();
 	usart1_cli.cmd_count = CliCmdTest_GetCount();
+
+    /* register with HAL/driver */
+    SetUsart1ReceiveCallbackFunction(usart1_cli.periph.ProceedSymbol);
+    SetUsart1TxCompleteCallbackFunction(usart1_cli.periph.SendComplete);
 
     /* start receiving */
     usart1_cli.periph.ReceiveStart();
@@ -85,7 +92,6 @@ cli_usart_t* CliUsart1_Get(void)
     return &usart1_cli;
 }
 
-
 void CliUsart1_printf(const char *__restrict format_str, ...)
 {
 	if (!format_str)
@@ -93,6 +99,9 @@ void CliUsart1_printf(const char *__restrict format_str, ...)
 		return;
 	}
 
-	// forward to generic printf
-	CliUsart_printf(&usart1_cli, format_str);
+	// forward to generic printf using va_list to preserve arguments
+	va_list args;
+	va_start(args, format_str);
+	CliUsart_vprintf(&usart1_cli, format_str, args);
+	va_end(args);
 }

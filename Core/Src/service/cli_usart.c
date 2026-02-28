@@ -43,6 +43,7 @@
 
 #include <stdarg.h>
 #include <ctype.h>
+#include <limits.h>
 
 /* escape parser states */
 #define ESC_STATE_NORMAL	0
@@ -59,23 +60,24 @@
 ////////////////////////////////////////////////////////////
 /* Service functions */
 static inline void Serv_echoChar(cli_usart_t* cliInst, char ch);
+static inline void Serv_send(cli_usart_t* cliInst, const char *__restrict data, int length);
 
 /* Symbol processing helper functions */
-static void CliUsart_HandleEscapeSeq(cli_usart_t* cliInst, char symbol);
-static void CliUsart_HandleCommandComplete(cli_usart_t* cliInst);
-static void CliUsart_HandleBackspace(cli_usart_t* cliInst);
-static void CliUsart_HandleControlChar(cli_usart_t* cliInst, char symbol);
-static void CliUsart_HandleTabCompletion(cli_usart_t* cliInst);
-static void CliUsart_HandleRegularChar(cli_usart_t* cliInst, char symbol);
+static void HandleEscapeSeq(cli_usart_t* cliInst, char symbol);
+static void HandleCommandComplete(cli_usart_t* cliInst);
+static void HandleBackspace(cli_usart_t* cliInst);
+static void HandleControlChar(cli_usart_t* cliInst, char symbol);
+static void HandleTabCompletion(cli_usart_t* cliInst);
+static void HandleRegularChar(cli_usart_t* cliInst, char symbol);
 /* Processing helpers for main loop (deferred operations) */
-static void CliUsart_ProcessCommandFlag(cli_usart_t* cliInst);
-static void CliUsart_ProcessDeleteRange(cli_usart_t* cliInst);
-static void CliUsart_ProcessKillPending(cli_usart_t* cliInst);
-static void CliUsart_ProcessDeletePending(cli_usart_t* cliInst);
-static void CliUsart_ProcessInsertPending(cli_usart_t* cliInst);
-static void CliUsart_ProcessCompletionPending(cli_usart_t* cliInst);
-static void CliUsart_HandleRedrawAndCursor(cli_usart_t* cliInst);
-static void CliUsart_ProcessPendingSend(cli_usart_t* cliInst);
+static void ProcessCommandFlag(cli_usart_t* cliInst);
+static void ProcessDeleteRange(cli_usart_t* cliInst);
+static void ProcessKillPending(cli_usart_t* cliInst);
+static void ProcessDeletePending(cli_usart_t* cliInst);
+static void ProcessInsertPending(cli_usart_t* cliInst);
+static void ProcessCompletionPending(cli_usart_t* cliInst);
+static void HandleRedrawAndCursor(cli_usart_t* cliInst);
+static void ProcessPendingSend(cli_usart_t* cliInst);
 
 /* --------------------------------------------------------- */
 // support service functions
@@ -92,11 +94,14 @@ void CliUsart_printf(cli_usart_t* cliInst, const char *__restrict format_str, ..
 	 * Ensure it is large enough for expected messages.
 	 */
 	memset(cliInst->data.txBuffer, 0x00, cliInst->data.txBufferSize);
+	int len = 0;
+
+	/* format string into txBuffer */
 	va_list args;
 	va_start(args, format_str);
-	vsnprintf(&cliInst->data.txBuffer[strlen(cliInst->data.txBuffer)],
-			cliInst->data.txBufferSize - strlen(cliInst->data.txBuffer),
-			format_str, args);
+	/* forward to vprintf implementation to handle va_list */
+	len = strlen(cliInst->data.txBuffer);
+	vsnprintf(&cliInst->data.txBuffer[len], cliInst->data.txBufferSize - len, format_str, args);
 	va_end(args);
 
 	/** @note
@@ -108,31 +113,46 @@ void CliUsart_printf(cli_usart_t* cliInst, const char *__restrict format_str, ..
 	Serv_send(cliInst, cliInst->data.txBuffer, (int)strlen(cliInst->data.txBuffer));
 }
 
+/* vprintf variant that accepts a va_list - useful for wrappers */
+void CliUsart_vprintf(cli_usart_t* cliInst, const char *__restrict format_str, va_list args)
+{
+    if (!cliInst || !format_str)
+        return;
+
+    memset(cliInst->data.txBuffer, 0x00, cliInst->data.txBufferSize);
+    int len = strlen(cliInst->data.txBuffer);
+    vsnprintf(&cliInst->data.txBuffer[len], cliInst->data.txBufferSize - len, format_str, args);
+
+    Serv_send(cliInst, cliInst->data.txBuffer, (int)strlen(cliInst->data.txBuffer));
+}
+
 void Serv_send(cli_usart_t* cliInst, const char *__restrict data, int length)
 {
-	if (!cliInst || !data || length <= 0)
-	{
-		return;
-	}
+     if (!cliInst || !data || length <= 0)
+     {
+         return;
+     }
 
-	if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)data, length) != 0)
-	{
-		/* failed to enqueue data */
-		return;
-	}
+    /* cast length to size_t safely */
+    size_t ulen = (size_t)length;
+    if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)data, ulen) != 0)
+     {
+         /* failed to enqueue data */
+         return;
+     }
 }
 
 /* ISR-safe echo: enqueue single character to tx FIFO */
 static inline void Serv_echoChar(cli_usart_t* cliInst, char ch)
 {
-	if (!cliInst)
-		return;
+     if (!cliInst)
+         return;
 
-	char buf[1] = {ch};
-	if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)buf, 1) != 0)
-	{
-		/* FIFO full - drop echo (or handle error) */
-	}
+     char buf[1] = {ch};
+    if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)buf, (size_t)1) != 0)
+     {
+         /* FIFO full - drop echo (or handle error) */
+     }
 }
 
 /* Non-blocking file output: enqueue file contents to TX FIFO in chunks */
@@ -154,7 +174,7 @@ void CliUsart_printFile(cli_usart_t* cliInst, const char* text)
 			chunk_len = cliInst->data.txBufferSize;
 
 		/* Enqueue chunk to FIFO (will be sent by main loop via periph.Send) */
-		if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)(text + strIndex), chunk_len) != 0)
+		if (FifoStr_emplace(cliInst->data.txFifo, (uint8_t*)(text + strIndex), (size_t)chunk_len) != 0)
 		{
 			/* FIFO full - return and let caller retry or handle backpressure */
 			break;
@@ -190,7 +210,7 @@ void CliUsart_sendCompleteService(cli_usart_t* cliInst)
  *   All character echoing is ISR-safe via Serv_echoChar().
  * @note    Called from CliUsart_ProceedSymbol() after ESC-[ sequence
  */
-static void CliUsart_HandleEscapeSeq(cli_usart_t* cliInst, char symbol)
+static void HandleEscapeSeq(cli_usart_t* cliInst, char symbol)
 {
 	switch (symbol) {
 	case 'A': /* Up - navigate to previous history entry */
@@ -270,7 +290,7 @@ static void CliUsart_HandleEscapeSeq(cli_usart_t* cliInst, char symbol)
  *   - Preserves history for Up/Down arrow navigation
  * @note    Called from CliUsart_ProceedSymbol() on '\n' reception
  */
-static void CliUsart_HandleCommandComplete(cli_usart_t* cliInst)
+static void HandleCommandComplete(cli_usart_t* cliInst)
 {
 	if (!cliInst->data.cmdFlag)
 	{
@@ -334,7 +354,7 @@ static void CliUsart_HandleCommandComplete(cli_usart_t* cliInst)
  *   Uses simple ISR-safe echo for end-of-buffer case via Serv_echoChar().
  * @note    Called from CliUsart_ProceedSymbol() on backspace reception
  */
-static void CliUsart_HandleBackspace(cli_usart_t* cliInst)
+static void HandleBackspace(cli_usart_t* cliInst)
 {
 	/* check string existing */
 	if (cliInst->data.rxIndex > 0 && cliInst->edit.rxCursor > 0)
@@ -370,7 +390,7 @@ static void CliUsart_HandleBackspace(cli_usart_t* cliInst)
  *   All output via ISR-safe Serv_echoChar() or redraw_flag deferral.
  * @note    Called from CliUsart_ProceedSymbol() on control char reception
  */
-static void CliUsart_HandleControlChar(cli_usart_t* cliInst, char symbol)
+static void HandleControlChar(cli_usart_t* cliInst, char symbol)
 {
 	switch (symbol)
 	{
@@ -437,7 +457,7 @@ static void CliUsart_HandleControlChar(cli_usart_t* cliInst, char symbol)
  * @note    Called from CliUsart_ProceedSymbol() on Tab reception
  *          Text substitution happens in CliUsart_process() main loop
  */
-static void CliUsart_HandleTabCompletion(cli_usart_t* cliInst)
+static void HandleTabCompletion(cli_usart_t* cliInst)
 {
 	int cursor = cliInst->edit.rxCursor;
 	int i = cursor;
@@ -487,7 +507,7 @@ static void CliUsart_HandleTabCompletion(cli_usart_t* cliInst)
  *          Main loop handles actual memmove for mid-buffer insertion
  *          Valid range: space (0x20) to tilde (0x7E)
  */
-static void CliUsart_HandleRegularChar(cli_usart_t* cliInst, char symbol)
+static void HandleRegularChar(cli_usart_t* cliInst, char symbol)
 {
 	/* check buffer overflow */
 	if (cliInst->data.rxIndex < cliInst->data.rxBufferSize)
@@ -548,7 +568,7 @@ void CliUsart_ProceedSymbol(cli_usart_t* cliInst, char symbol)
 		if (cliInst->edit.esc_state == ESC_STATE_BRACK)
 		{
 			/* final byte for CSI sequences - delegate to handler */
-			CliUsart_HandleEscapeSeq(cliInst, symbol);
+			HandleEscapeSeq(cliInst, symbol);
 
 			cliInst->edit.esc_state = ESC_STATE_NORMAL;
 			cliInst->periph.ReceiveStart();
@@ -559,33 +579,38 @@ void CliUsart_ProceedSymbol(cli_usart_t* cliInst, char symbol)
 	/* main symbol dispatcher */
 	switch (symbol)
 	{
+	case '\r':
 	case '\n':
+		/** \note: CR - ignore (often paired with LF)
+		 * to do that special flag used */
+		if (cliInst->data.endOfLineFlag)
+		{
+			break;
+		}
+
 		/* command complete (end of line) */
-		CliUsart_HandleCommandComplete(cliInst);
+		HandleCommandComplete(cliInst);
+		cliInst->data.endOfLineFlag = 1;
 		break;
 
 	case '\b':
 	case 0x7F: /* DEL, treat as backspace */
-		CliUsart_HandleBackspace(cliInst);
+		HandleBackspace(cliInst);
 		break;
 
 	case 0x03: /* Ctrl-C */
 	case 0x15: /* Ctrl-U */
 	case 0x17: /* Ctrl-W */
-		CliUsart_HandleControlChar(cliInst, symbol);
+		HandleControlChar(cliInst, symbol);
 		break;
 
 	case '\t':
 		/* Tab - completion with cycling support */
-		CliUsart_HandleTabCompletion(cliInst);
+		HandleTabCompletion(cliInst);
 		break;
 
 	case 0x1B: /* ESC - start escape sequence */
 		cliInst->edit.esc_state = ESC_STATE_ESC;
-		break;
-
-	case '\r':
-		/* CR - ignore (often paired with LF) */
 		break;
 
 	default:
@@ -598,11 +623,18 @@ void CliUsart_ProceedSymbol(cli_usart_t* cliInst, char symbol)
 		else
 		{
 			/* regular character */
-			CliUsart_HandleRegularChar(cliInst, symbol);
-		}		
+			HandleRegularChar(cliInst, symbol);
+		} 		
 		break;
 	}
 
+	/* reset end-of-line flag on any non-newline input */
+	if ((symbol != '\r') && (symbol != '\n'))
+	{
+		cliInst->data.endOfLineFlag = 0;
+	}
+
+	/* restart UART reception for next byte */
 	cliInst->periph.ReceiveStart();
 }
 
@@ -622,6 +654,11 @@ int CliUsart_init(cli_usart_t* cliInst)
 	cliInst->data.rxIndex = 0;
 	cliInst->data.cmdFlag = 0;
 	cliInst->data.sendCompleteFlag = 1;
+	/* display housekeeping for redrawing lines */
+	cliInst->data.last_display_len = 0; /* no previous display */
+	/* default: assume terminal does NOT support ANSI CSI; user can enable
+	   by setting cliInst->data.terminal_ansi_support = 1 after init if needed */
+	cliInst->data.terminal_ansi_support = 0;
 	/* edit/navigation state */
 	cliInst->edit.redraw_flag = 0;
 	cliInst->edit.rxCursor = 0;
@@ -664,6 +701,7 @@ int CliUsart_init(cli_usart_t* cliInst)
 
 void CliUsart_parse(cli_usart_t* cliInst)
 {
+	/* check if command is empty */
 	if (cliInst->data.rxIndex == 0)
 	{
 		return;
@@ -695,21 +733,21 @@ void CliUsart_process(cli_usart_t* cliInst)
 
 	/* process main-loop deferred steps in clear sequence */
 	// Обработать готовую команду (Enter)
-	CliUsart_ProcessCommandFlag(cliInst);
+	ProcessCommandFlag(cliInst);
 	// Удаление диапазона символов (Ctrl-W)
-	CliUsart_ProcessDeleteRange(cliInst);
+	ProcessDeleteRange(cliInst);
 	// Удаление до начала строки (Ctrl-U)
-	CliUsart_ProcessKillPending(cliInst);
+	ProcessKillPending(cliInst);
 	// Удаление одного символа (deferred)
-	CliUsart_ProcessDeletePending(cliInst);
+	ProcessDeletePending(cliInst);
 	// Вставка отложенного символа
-	CliUsart_ProcessInsertPending(cliInst);
+	ProcessInsertPending(cliInst);
 	// Обработка автодополнения (Tab)
-	CliUsart_ProcessCompletionPending(cliInst);
+	ProcessCompletionPending(cliInst);
 	// Перерисовка строки и позиционирование курсора
-	CliUsart_HandleRedrawAndCursor(cliInst);
+	HandleRedrawAndCursor(cliInst);
 	// Отправка данных из TX-FIFO
-	CliUsart_ProcessPendingSend(cliInst);
+	ProcessPendingSend(cliInst);
 }
 
 /* --------------------------------------------------------- */
@@ -724,19 +762,19 @@ void CliUsart_process(cli_usart_t* cliInst)
  *   line delimiter, calls the command parser and clears the flag.
  * @note    Runs in main context (may call blocking functions)
  */
-static void CliUsart_ProcessCommandFlag(cli_usart_t* cliInst)
+static void ProcessCommandFlag(cli_usart_t* cliInst)
 {
 	if (cliInst->data.cmdFlag)
 	{
-		/* reset symbol counter */
-		cliInst->data.rxIndex = 0;
-		cliInst->edit.rxCursor = 0;
-
 		/* delimiter command ready */
 		CliUsart_printf(cliInst, "\r\n");
 
 		/* proc command */
 		CliUsart_parse(cliInst);
+
+		/* reset symbol counter */
+		cliInst->data.rxIndex = 0;
+		cliInst->edit.rxCursor = 0;
 
 		/* reset FLAG */
 		cliInst->data.cmdFlag = 0;
@@ -752,7 +790,7 @@ static void CliUsart_ProcessCommandFlag(cli_usart_t* cliInst)
  *   Adjusts `data.rxIndex` and moves the virtual cursor accordingly.
  *   Sets `edit.redraw_flag` to request redraw.
  */
-static void CliUsart_ProcessDeleteRange(cli_usart_t* cliInst)
+static void ProcessDeleteRange(cli_usart_t* cliInst)
 {
 	if (cliInst->edit.delete_range_pending)
 	{
@@ -778,7 +816,7 @@ static void CliUsart_ProcessDeleteRange(cli_usart_t* cliInst)
  *   Removes characters from line start up to the cursor position.
  *   Updates buffer indices and requests a redraw.
  */
-static void CliUsart_ProcessKillPending(cli_usart_t* cliInst)
+static void ProcessKillPending(cli_usart_t* cliInst)
 {
 	if (cliInst->edit.kill_pending)
 	{
@@ -802,7 +840,7 @@ static void CliUsart_ProcessKillPending(cli_usart_t* cliInst)
  *   Handles deferred deletion of a single character at the virtual
  *   cursor position. Adjusts buffer length and requests redraw.
  */
-static void CliUsart_ProcessDeletePending(cli_usart_t* cliInst)
+static void ProcessDeletePending(cli_usart_t* cliInst)
 {
 	if (cliInst->edit.delete_pending)
 	{
@@ -827,7 +865,7 @@ static void CliUsart_ProcessDeletePending(cli_usart_t* cliInst)
  *   cursor position (`edit.insert_char`). Ensures buffer bounds
  *   and requests redraw after insertion.
  */
-static void CliUsart_ProcessInsertPending(cli_usart_t* cliInst)
+static void ProcessInsertPending(cli_usart_t* cliInst)
 {
 	if (cliInst->edit.insert_pending)
 	{
@@ -855,7 +893,7 @@ static void CliUsart_ProcessInsertPending(cli_usart_t* cliInst)
  *   On match(s) it inserts the chosen completion text into the rx buffer
  *   and updates cursor/index state. Requests a redraw on change.
  */
-static void CliUsart_ProcessCompletionPending(cli_usart_t* cliInst)
+static void ProcessCompletionPending(cli_usart_t* cliInst)
 {
 	if (cliInst->edit.completion_pending)
 	{
@@ -921,22 +959,53 @@ static void CliUsart_ProcessCompletionPending(cli_usart_t* cliInst)
  *   `data.rxBuffer` preceded by CR and then moves the terminal cursor
  *   leftwards to match `edit.rxCursor` if needed.
  */
-static void CliUsart_HandleRedrawAndCursor(cli_usart_t* cliInst)
+static void HandleRedrawAndCursor(cli_usart_t* cliInst)
 {
-	if (cliInst->edit.redraw_flag)
-	{
-		cliInst->edit.redraw_flag = 0;
-		CliUsart_printf(cliInst, "\r%s", cliInst->data.rxBuffer);
+    if (!cliInst->edit.redraw_flag)
+        return;
 
-		/* after full redraw, move cursor to rxCursor position (if not at line end) */
-		if (cliInst->edit.rxCursor < cliInst->data.rxIndex)
-		{
-			int move_left = cliInst->data.rxIndex - cliInst->edit.rxCursor;
-			char seq[16];
-			int n = snprintf(seq, sizeof(seq), "\x1B[%dD", move_left);
-			if (n > 0) Serv_send(cliInst, seq, n);
-		}
-	}
+    cliInst->edit.redraw_flag = 0;
+
+    int cur_len = cliInst->data.rxIndex;
+
+    /* Non-ANSI terminal: print CR + buffer, then pad with spaces to overwrite
+       remnants from previous longer line, then backspace to place cursor. */
+    Serv_send(cliInst, "\r", 1);
+    if (cur_len > 0)
+        Serv_send(cliInst, cliInst->data.rxBuffer, cur_len);
+
+    int pad = cliInst->data.last_display_len - cur_len;
+    if (pad > 0)
+    {
+        /* send padding spaces in chunks */
+        const int CHUNK = 32;
+        char sp[CHUNK];
+        for (int i = 0; i < CHUNK; ++i) sp[i] = ' ';
+        while (pad > 0)
+        {
+            int tosend = pad > CHUNK ? CHUNK : pad;
+            Serv_send(cliInst, sp, tosend);
+            pad -= tosend;
+        }
+    }
+
+    /* Now move cursor back to requested position using backspaces '\b' */
+    int move_back = (cur_len - cliInst->edit.rxCursor) + (cliInst->data.last_display_len > cur_len ? (cliInst->data.last_display_len - cur_len) : 0);
+    if (move_back > 0)
+    {
+        const int CHUNK = 32;
+        char bs[CHUNK];
+        for (int i = 0; i < CHUNK; ++i) bs[i] = '\b';
+        while (move_back > 0)
+        {
+            int tosend = move_back > CHUNK ? CHUNK : move_back;
+            Serv_send(cliInst, bs, tosend);
+            move_back -= tosend;
+        }
+    }
+
+    /* remember how many chars we displayed so next redraw can clear tail */
+    cliInst->data.last_display_len = cur_len;
 }
 
 /**
@@ -948,7 +1017,7 @@ static void CliUsart_HandleRedrawAndCursor(cli_usart_t* cliInst)
  *   transmit via `periph.Send`. Clears `data.sendCompleteFlag` to indicate
  *   TX is in progress.
  */
-static void CliUsart_ProcessPendingSend(cli_usart_t* cliInst)
+static void ProcessPendingSend(cli_usart_t* cliInst)
 {
 	if (!FifoStr_isEmpty(cliInst->data.txFifo))
 	{
@@ -957,7 +1026,7 @@ static void CliUsart_ProcessPendingSend(cli_usart_t* cliInst)
 		{
 			/* get acquired string */
 			uint8_t* strPtr = NULL;
-			int length = 0;
+			size_t length = 0u;
 			if (FifoStr_acquireAll(cliInst->data.txFifo, &strPtr, &length) != 0)
 			{
 				/* failed to acquire string */
@@ -965,14 +1034,29 @@ static void CliUsart_ProcessPendingSend(cli_usart_t* cliInst)
 			}
 			else if (strPtr && length > 0)
 			{
-				/* send via peripheral (non-blocking DMA/IT) */
-				cliInst->periph.Send((char*)strPtr, length);
-
 				/* clear send-complete flag (TX in progress) */
 				cliInst->data.sendCompleteFlag = 0;
+
+				/* send via peripheral (non-blocking DMA/IT) */
+				/* periph.Send takes int length: check for overflow */
+				if (length > (size_t)INT_MAX)
+				{
+					/* send in chunks if huge length (unlikely on MCU) */
+					size_t remaining = length;
+					size_t offset = 0;
+					while (remaining > 0)
+					{
+						int send_len = (remaining > (size_t)INT_MAX) ? INT_MAX : (int)remaining;
+						cliInst->periph.Send((char*)(strPtr + offset), send_len);
+						offset += (size_t)send_len;
+						remaining -= (size_t)send_len;
+					}
+				}
+				else
+				{
+					cliInst->periph.Send((char*)strPtr, (int)length);
+				}
 			}
-		}
-	}
-}
-
-
+         }
+     }
+ }
